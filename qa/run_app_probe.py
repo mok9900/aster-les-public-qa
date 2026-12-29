@@ -1,4 +1,4 @@
-import subprocess, time, re, pathlib, json, xml.etree.ElementTree as ET, sys
+import subprocess, time, re, pathlib, json, xml.etree.ElementTree as ET, sys, math
 E=pathlib.Path("evidence"); E.mkdir(exist_ok=True)
 PKG="com.blogspot.newapphorizons.fakegps"
 ACT=PKG+"/.ui.views.MainActivity"
@@ -54,7 +54,9 @@ def observe(phase):
     return {"local_http":any("HTTP status=200 expectedPayload=true" in s for s in lines),
             "https":any("HTTPS status=200" in s for s in lines),
             "mock":any(" mock=true " in s for s in lines),
-            "location_seen":any(" lat=" in s for s in lines)}
+            "location_seen":any(" lat=" in s for s in lines),
+            "final_gps":next(({"mock":m.group(1)=="true","lat":float(m.group(2)),"lon":float(m.group(3))} for s in reversed(lines) if (m:=re.search(r"final-gps provider=gps mock=(true|false) lat=([-0-9.]+) lon=([-0-9.]+)",s))),None),
+            "final_fused_mock":next((m.group(1)=="true" for s in reversed(lines) if (m:=re.search(r"final-fused provider=fused mock=(true|false)",s))),None)}
 def launch(): shell("am","start","-W","-n",ACT); time.sleep(5)
 def service(tag):
     result=shell("dumpsys","activity","services",PKG)
@@ -65,6 +67,41 @@ def click_fab(tag):
     n=find(root,ids=("activity_main_fab",))
     if n is None: return False
     tap(n); return True
+def choose_coordinate(tag,lat,lon):
+    root=snap(tag+"-search-start")
+    button=find(root,ids=("action_search",),labels=("search",))
+    if button is None:
+        overflow=find(root,labels=("more options",))
+        if overflow is not None:
+            tap(overflow); time.sleep(1); root=snap(tag+"-overflow")
+            button=find(root,ids=("action_search",),labels=("search",))
+    if button is None: return {"submitted":False,"reason":"search button missing"}
+    tap(button);time.sleep(2)
+    root=snap(tag+"-search-dialog")
+    latnode=find(root,ids=("insert_coordinate_latitude",)); lonnode=find(root,ids=("insert_coordinate_longitude",))
+    if latnode is None or lonnode is None:
+        n=find(root,labels=("coordinates",))
+        if n is not None: tap(n);time.sleep(1)
+        root=snap(tag+"-coord-tab")
+        latnode=find(root,ids=("insert_coordinate_latitude",)); lonnode=find(root,ids=("insert_coordinate_longitude",))
+    if latnode is None or lonnode is None: return {"submitted":False,"reason":"coordinate fields missing"}
+    tap(latnode);shell("input","text",str(lat));time.sleep(1)
+    root=snap(tag+"-latitude-entered")
+    lonnode=find(root,ids=("insert_coordinate_longitude",))
+    if lonnode is None: return {"submitted":False,"reason":"longitude field missing"}
+    tap(lonnode);shell("input","text",str(lon));time.sleep(1)
+    root=snap(tag+"-longitude-entered")
+    entered=[find(root,ids=(i,)) for i in ("insert_coordinate_latitude","insert_coordinate_longitude")]
+    try: match=all(n is not None for n in entered) and abs(float(entered[0].get("text"))-lat)<1e-7 and abs(float(entered[1].get("text"))-lon)<1e-7
+    except Exception: match=False
+    if not match: return {"submitted":False,"reason":"visible coordinate values did not match"}
+    ok=find(root,ids=("button1",),labels=("ok",))
+    if ok is None:
+        shell("input","keyevent","4");time.sleep(1);root=snap(tag+"-hide-keyboard")
+        ok=find(root,ids=("button1",),labels=("ok",))
+    if ok is None:return {"submitted":False,"reason":"confirmation missing"}
+    tap(ok);time.sleep(4)
+    return {"submitted":True,"requested_lat":lat,"requested_lon":lon}
 summary={}
 assert shell("getprop","ro.kernel.qemu")=="1"
 shell("settings","put","global","development_settings_enabled","1")
@@ -91,19 +128,18 @@ for variant,file in [("original","original.apk"),("candidate","AsTeR_Ai_Les_OSM_
             root=snap(variant+"-setup-final")
             record["visible_resource_ids"]=sorted(set(n.get("resource-id","").split("/")[-1] for n in root.iter("node") if n.get("resource-id")))
             continue
-        # Change the center of the app's map using its normal UI.
-        root=snap(variant+"-before-pan")
-        mapnode=find(root,ids=("map",))
-        if mapnode is not None:
-            a,b,c,d=map(int,re.findall(r"\d+",mapnode.get("bounds","")))
-            if c-a>100 and d-b>100:
-                shell("input","swipe",str((a+c)//2),str((b+d)//2),str((a+c)//2+min(150,(c-a)//4)),str((b+d)//2- min(120,(d-b)//4)),"450")
-        time.sleep(2)
+        # A public landmark coordinate, chosen through the app's own coordinate dialog.
+        # No location service receives user data.
+        record["coordinate_selection"]=choose_coordinate(variant,37.5665,126.978)
+        if not record["coordinate_selection"]["submitted"]:
+            continue
         record["start_tapped"]=click_fab(variant+"-start-ui")
         time.sleep(8)
         snap(variant+"-after-start")
         record["active_service"]=service(variant+"-active")
         record["active"]=observe(variant+"-active")
+        actual=record["active"].get("final_gps") or {}
+        record["coordinate_match"]=bool(actual.get("mock") and abs(actual.get("lat",999)-37.5665)<0.01 and abs(actual.get("lon",999)-126.978)<0.01)
         launch()
         record["stop_tapped"]=click_fab(variant+"-stop-ui") if record["active_service"] else False
         time.sleep(6)
@@ -122,6 +158,6 @@ for variant,file in [("original","original.apk"),("candidate","AsTeR_Ai_Les_OSM_
 print(json.dumps(summary,indent=2),flush=True)
 # The isolated pass criterion is deliberately independent of third-party services.
 c=summary.get("candidate",{})
-if not (c.get("baseline_ready") and c.get("active_service") and c.get("active",{}).get("mock") and c.get("before",{}).get("local_http") and c.get("active",{}).get("local_http") and c.get("after",{}).get("local_http") and c.get("stop_tapped") and c.get("service_after_stop") is False):
+if not (c.get("baseline_ready") and c.get("coordinate_match") and c.get("active_service") and c.get("active",{}).get("mock") and c.get("before",{}).get("local_http") and c.get("active",{}).get("local_http") and c.get("after",{}).get("local_http") and c.get("stop_tapped") and c.get("service_after_stop") is False and (c.get("after",{}).get("final_gps") or {}).get("mock") is False and c.get("after",{}).get("final_fused_mock") is False):
     sys.exit("CANDIDATE_UI_OR_NETWORK_OR_LOCATION_NOT_VERIFIED")
 print("CANDIDATE_ISOLATED_MOCK_LOCATION_AND_NETWORK_PASS")
