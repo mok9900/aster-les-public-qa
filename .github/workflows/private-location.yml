@@ -21,12 +21,14 @@ jobs:
           path: private-inputs
           sparse-checkout: |
             original.apk
+            AsTeR_Ai_Les_OSM_beta.apk
             AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk
           sparse-checkout-cone-mode: false
       - name: Stage test binaries in disposable runner only
         run: |
           set -euo pipefail
           cp private-inputs/original.apk original.apk
+          cp private-inputs/AsTeR_Ai_Les_OSM_beta.apk previous-beta.apk
           cp private-inputs/AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk AsTeR_Ai_Les_OSM_beta.apk
           rm -rf private-inputs
       - name: Verify exact user test inputs
@@ -35,6 +37,7 @@ jobs:
           sha256sum -c <<'SHA'
           d75388e5464ba98b1446c1cd44847cdf3307138543c5860d78f6d2b14f162245  original.apk
           6483e94b69b2822b61b5997815dd23a8159a2d88bdee64a5d06d1c0f6fe861b1  AsTeR_Ai_Les_OSM_beta.apk
+          7d792cec9023deab8d3f112dddbcd66fe4c055aea8591d09a87cef312516feb0  previous-beta.apk
           SHA
           python3 - <<'PY'
           import hashlib,zipfile
@@ -99,7 +102,7 @@ jobs:
           python3 qa/run_app_probe.py
       - name: Remove private APK inputs from runner
         if: always()
-        run: rm -f original.apk AsTeR_Ai_Les_OSM_beta.apk
+        run: rm -f original.apk AsTeR_Ai_Les_OSM_beta.apk previous-beta.apk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
