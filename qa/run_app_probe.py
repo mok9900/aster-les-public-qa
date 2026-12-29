@@ -67,6 +67,15 @@ def click_fab(tag):
     n=find(root,ids=("activity_main_fab",))
     if n is None: return False
     tap(n); return True
+def replace_input(node,value):
+    tap(node)
+    old=node.get("text","")
+    try:
+        float(old)
+        shell("input","keyevent","123")
+        for _ in range(len(old)):shell("input","keyevent","67")
+    except ValueError:pass
+    shell("input","text",str(value))
 def choose_coordinate(tag,lat,lon):
     root=snap(tag+"-search-start")
     button=find(root,ids=("action_search",),labels=("search",))
@@ -85,11 +94,11 @@ def choose_coordinate(tag,lat,lon):
         root=snap(tag+"-coord-tab")
         latnode=find(root,ids=("insert_coordinate_latitude",)); lonnode=find(root,ids=("insert_coordinate_longitude",))
     if latnode is None or lonnode is None: return {"submitted":False,"reason":"coordinate fields missing"}
-    tap(latnode);shell("input","text",str(lat));time.sleep(1)
+    replace_input(latnode,lat);time.sleep(1)
     root=snap(tag+"-latitude-entered")
     lonnode=find(root,ids=("insert_coordinate_longitude",))
     if lonnode is None: return {"submitted":False,"reason":"longitude field missing"}
-    tap(lonnode);shell("input","text",str(lon));time.sleep(1)
+    replace_input(lonnode,lon);time.sleep(1)
     root=snap(tag+"-longitude-entered")
     entered=[find(root,ids=(i,)) for i in ("insert_coordinate_latitude","insert_coordinate_longitude")]
     try: match=all(n is not None for n in entered) and abs(float(entered[0].get("text"))-lat)<1e-7 and abs(float(entered[1].get("text"))-lon)<1e-7
@@ -110,7 +119,15 @@ adb("install","-g","probe.apk")
 for variant,file in [("candidate","AsTeR_Ai_Les_OSM_beta.apk")]:
     record={}; summary[variant]=record
     try:
-        result=adb("install","-g",file,check=False);record["install"]=result;print(variant,result,flush=True)
+        prior=adb("install","-g","previous-beta.apk",check=False);record["prior_install"]=prior
+        prior_package=shell("dumpsys","package",PKG)
+        prior_first=re.search(r"firstInstallTime=([^\n]+)",prior_package)
+        prior_uid=re.search(r"userId=(\d+)",prior_package)
+        result=adb("install","-r","-g",file,check=False);record["install"]=result;print(variant,result,flush=True)
+        current_package=shell("dumpsys","package",PKG)
+        current_first=re.search(r"firstInstallTime=([^\n]+)",current_package)
+        current_uid=re.search(r"userId=(\d+)",current_package)
+        record["same_signer_upgrade"]=bool("Success" in prior and "Success" in result and prior_first and current_first and prior_first.group(1)==current_first.group(1) and prior_uid and current_uid and prior_uid.group(1)==current_uid.group(1))
         if "Success" not in result: continue
         shell("appops","set",PKG,"android:mock_location","allow")
         shell("appops","get",PKG,"android:mock_location")
@@ -147,6 +164,21 @@ for variant,file in [("candidate","AsTeR_Ai_Les_OSM_beta.apk")]:
         # Re-feed ordinary emulator GPS to see if normal state returns.
         adb("emu","geo","fix","-25.0","0.5")
         record["after"]=observe(variant+"-after")
+        # Re-select a distinctly different public landmark after explicit stop.
+        launch()
+        record["second_selection"]=choose_coordinate(variant+"-second",35.1796,129.0756)
+        if record["second_selection"]["submitted"]:
+            record["second_start"]=click_fab(variant+"-second-start")
+            time.sleep(8)
+            record["second_service"]=service(variant+"-second-active")
+            record["second_active"]=observe(variant+"-second-active")
+            actual2=record["second_active"].get("final_gps") or {}
+            record["second_coordinate_match"]=bool(actual2.get("mock") and abs(actual2.get("lat",999)-35.1796)<0.01 and abs(actual2.get("lon",999)-129.0756)<0.01)
+            launch()
+            record["second_stop"]=click_fab(variant+"-second-stop") if record["second_service"] else False
+            time.sleep(6)
+            record["second_service_after_stop"]=service(variant+"-second-stopped")
+            record["second_after"]=observe(variant+"-second-after")
         (E/(variant+"-crash.txt")).write_text(adb("logcat","-d","-b","crash"))
     except Exception as e:
         record["error"]=str(e)
@@ -165,6 +197,6 @@ for variant,file in [("candidate","AsTeR_Ai_Les_OSM_beta.apk")]:
 print(json.dumps(summary,indent=2),flush=True)
 # The isolated pass criterion is deliberately independent of third-party services.
 c=summary.get("candidate",{})
-if not (c.get("baseline_ready") and c.get("coordinate_match") and c.get("active_service") and c.get("active",{}).get("mock") and c.get("before",{}).get("local_http") and c.get("active",{}).get("local_http") and c.get("after",{}).get("local_http") and all(c.get(phase,{}).get("https") for phase in ("before","active","after")) and c.get("stop_tapped") and c.get("service_after_stop") is False and (c.get("after",{}).get("final_gps") or {}).get("mock") is False and c.get("after",{}).get("final_fused_mock") is False):
+if not (c.get("same_signer_upgrade") and c.get("second_coordinate_match") and c.get("second_service") and c.get("second_stop") and c.get("second_service_after_stop") is False and c.get("second_active",{}).get("local_http") and c.get("second_active",{}).get("https") and (c.get("second_after",{}).get("final_gps") or {}).get("mock") is False and c.get("second_after",{}).get("final_fused_mock") is False and c.get("baseline_ready") and c.get("coordinate_match") and c.get("active_service") and c.get("active",{}).get("mock") and c.get("before",{}).get("local_http") and c.get("active",{}).get("local_http") and c.get("after",{}).get("local_http") and all(c.get(phase,{}).get("https") for phase in ("before","active","after")) and c.get("stop_tapped") and c.get("service_after_stop") is False and (c.get("after",{}).get("final_gps") or {}).get("mock") is False and c.get("after",{}).get("final_fused_mock") is False):
     sys.exit("CANDIDATE_UI_OR_NETWORK_OR_LOCATION_NOT_VERIFIED")
 print("CANDIDATE_ISOLATED_MOCK_LOCATION_AND_NETWORK_PASS")
