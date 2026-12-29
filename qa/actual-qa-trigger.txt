@@ -1,1 +1,1 @@
-2026-12-29T02:03Z isolated exact-coordinate regression of same-signer corrected candidate, original control, HTTPS/HTTP, service stop and ordinary location restoration.
+2026-12-29T02:09Z candidate-only failure diagnosis, no repeat original control, record allowlisted event bridge and service markers.
