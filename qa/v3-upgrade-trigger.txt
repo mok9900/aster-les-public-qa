@@ -1,0 +1,1 @@
+2026-12-29 Les 3 upgrade from verified v2 preserves installed identity, startup setup, and opens new dashboard.
