@@ -1,1 +1,1 @@
-2026-12-29T02:11Z candidate v2 with exact EventBus ComponentCallbacks registration signature, isolated location and networking.
+2026-12-29T02:16Z further v2 regression: install over previous signed beta, choose two distinct coordinates and restore ordinary GPS after each, verify independent network.
