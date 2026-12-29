@@ -1,1 +1,1 @@
-2026-12-29 Les 3 onboarding, permission, locale, map-layer, bookmark, reminder and coordinate-service actual Android test.
+2026-12-29T03:03Z revision two: fresh or retained setup, direct coordinate entry, actual map tile and location checks.
