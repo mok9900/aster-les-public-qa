@@ -1,0 +1,1 @@
+2026-12-29 Les 3 onboarding, permission, locale, map-layer, bookmark, reminder and coordinate-service actual Android test.
