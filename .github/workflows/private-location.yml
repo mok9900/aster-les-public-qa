@@ -15,26 +15,26 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: mok9900/aster-les-qa
-          ref: 7f2df1ae436c33e161c9559cfbda8e2fa6fcc399
+          ref: 0f495594af975b7d34dc2567d2c9b90db3ba995f
           token: ${{ secrets.ASTER_LES_PRIVATE_QA_READ }}
           persist-credentials: false
           path: private-inputs
           sparse-checkout: |
             original.apk
-            AsTeR_Ai_Les_OSM_coordinate_fix.apk
+            AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk
           sparse-checkout-cone-mode: false
       - name: Stage test binaries in disposable runner only
         run: |
           set -euo pipefail
           cp private-inputs/original.apk original.apk
-          cp private-inputs/AsTeR_Ai_Les_OSM_coordinate_fix.apk AsTeR_Ai_Les_OSM_beta.apk
+          cp private-inputs/AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk AsTeR_Ai_Les_OSM_beta.apk
           rm -rf private-inputs
       - name: Verify exact user test inputs
         run: |
           mkdir -p evidence
           sha256sum -c <<'SHA'
           d75388e5464ba98b1446c1cd44847cdf3307138543c5860d78f6d2b14f162245  original.apk
-          15f8edc0d0ed9f0defaff2582ba61253a53b1e30af8ae3b083730458cc3c80d1  AsTeR_Ai_Les_OSM_beta.apk
+          6483e94b69b2822b61b5997815dd23a8159a2d88bdee64a5d06d1c0f6fe861b1  AsTeR_Ai_Les_OSM_beta.apk
           SHA
           python3 - <<'PY'
           import hashlib,zipfile
