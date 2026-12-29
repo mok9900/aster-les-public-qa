@@ -209,8 +209,18 @@ try:
     log("device_location_display",match(rt,("현재 기기 위치","마지막 비모의 위치"),partial=True) is not None)
     choose("current-location",("내 위치",))
     time.sleep(5)
-    state["coordinate_selection"]=choose_coordinate("v3",37.5665,126.978)
-    assert state["coordinate_selection"]["submitted"]
+    choose("direct-coordinates",("좌표",))
+    wait_node("direct-dialog-title",("좌표 입력",))
+    rt=snap("direct-coordinate-fields")
+    fields=[n for n in rt.iter("node") if n.get("class")=="android.widget.EditText"]
+    assert len(fields)==2,"coordinate dialog did not expose two fields"
+    replace_input(fields[0],37.5665);time.sleep(1)
+    rt=snap("direct-lat-entered");fields=[n for n in rt.iter("node") if n.get("class")=="android.widget.EditText"]
+    replace_input(fields[1],126.978);time.sleep(1)
+    rt=snap("direct-lon-entered");fields=[n for n in rt.iter("node") if n.get("class")=="android.widget.EditText"]
+    assert abs(float(fields[0].get("text"))-37.5665)<.000001 and abs(float(fields[1].get("text"))-126.978)<.000001
+    choose("direct-confirm",("지도에서 선택",))
+    log("direct_coordinate_selected")
     # Verify actual map layer data, not just selected labels.
     log("street_decoded",mode_counts()["osm"]>0)
     checkstep("satellite_tiles",lambda: select_mode("위성","위성 · Sentinel-2","sat"))
@@ -268,7 +278,7 @@ finally:
     print(json.dumps(state,ensure_ascii=False,indent=2),flush=True)
     shell("am","force-stop",PKG,check=False)
     adb("uninstall",PKG,check=False)
-required=("fresh_install","first_welcome","language_picker","korean_selection_applied","developer_settings_opened","location_permission_step","permission_dialog_accepted","final_welcome","main_ready","device_location_display","street_decoded","satellite_tiles","hybrid_tiles","bookmark_roundtrip","routine_saved","os_alarm_registered","gps_coordinate_match","service_stopped","normal_location_restored","network_active_and_stopped","first_setup_retained","bookmark_persisted","routine_persisted","routine_disabled","english_ui")
+required=("fresh_install","first_welcome","language_picker","korean_selection_applied","developer_settings_opened","location_permission_step","permission_dialog_accepted","final_welcome","main_ready","device_location_display","direct_coordinate_selected","street_decoded","satellite_tiles","hybrid_tiles","bookmark_roundtrip","routine_saved","os_alarm_registered","gps_coordinate_match","service_stopped","normal_location_restored","network_active_and_stopped","first_setup_retained","bookmark_persisted","routine_persisted","routine_disabled","english_ui")
 if not all(state.get(k) is True for k in required):
     sys.exit("V3_REQUIRED_CHECKS_NOT_VERIFIED: "+", ".join(k for k in required if state.get(k) is not True))
 print("ASTER_LES_V3_ANDROID_UI_PASS")
