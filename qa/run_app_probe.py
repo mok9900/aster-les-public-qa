@@ -122,11 +122,11 @@ for variant,file in [("candidate","AsTeR_Ai_Les_OSM_beta.apk")]:
         prior=adb("install","-g","previous-beta.apk",check=False);record["prior_install"]=prior
         prior_package=shell("dumpsys","package",PKG)
         prior_first=re.search(r"firstInstallTime=([^\n]+)",prior_package)
-        prior_uid=re.search(r"userId=(\d+)",prior_package)
+        prior_uid=re.search(r"uid:(\d+)",shell("pm","list","packages","-U",PKG))
         result=adb("install","-r","-g",file,check=False);record["install"]=result;print(variant,result,flush=True)
         current_package=shell("dumpsys","package",PKG)
         current_first=re.search(r"firstInstallTime=([^\n]+)",current_package)
-        current_uid=re.search(r"userId=(\d+)",current_package)
+        current_uid=re.search(r"uid:(\d+)",shell("pm","list","packages","-U",PKG))
         record["same_signer_upgrade"]=bool("Success" in prior and "Success" in result and prior_first and current_first and prior_first.group(1)==current_first.group(1) and prior_uid and current_uid and prior_uid.group(1)==current_uid.group(1))
         if "Success" not in result: continue
         shell("appops","set",PKG,"android:mock_location","allow")
