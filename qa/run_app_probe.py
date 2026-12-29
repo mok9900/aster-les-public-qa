@@ -34,7 +34,7 @@ def dismiss_setup(tag):
     # Local disposable app only. No account or external service sign-in.
     for i in range(12):
         rt=snap(tag+"-setup-"+str(i))
-        if find(rt,ids=("activity_main_fab",)): return True
+        if find(rt,ids=("activity_main_fab",)) is not None: return True
         n=find(rt,ids=("permission_allow_foreground_only_button","permission_allow_button","permission_allow_one_time_button"),
             labels=("accept","i agree","agree","while using the app","allow","got it","continue","ok","not now"))
         if n is None: time.sleep(2)
@@ -43,6 +43,8 @@ def dismiss_setup(tag):
 def observe(phase):
     shell("am","force-stop",OBS)
     shell("am","start","-W","-n",OBS+"/.LocationProbe","--es","phase",phase)
+    if not phase.endswith("-active"):
+        adb("emu","geo","fix","-25.0","0.5")
     time.sleep(10)
     (E/(phase+"-location.txt")).write_text(shell("dumpsys","location"))
     lines=adb("logcat","-d","-s","ASTER_QA:I","*:S")
@@ -61,7 +63,7 @@ def service(tag):
 def click_fab(tag):
     root=snap(tag)
     n=find(root,ids=("activity_main_fab",))
-    if not n: return False
+    if n is None: return False
     tap(n); return True
 summary={}
 assert shell("getprop","ro.kernel.qemu")=="1"
@@ -78,14 +80,21 @@ for variant,file in [("original","original.apk"),("candidate","AsTeR_Ai_Les_OSM_
         # A synthetic emulator baseline in the ocean; no user location.
         adb("emu","geo","fix","-25.0","0.5")
         time.sleep(3)
-        record["before"]=observe(variant+"-before")
+        for attempt in range(3):
+            phase=variant+"-before"+("-retry"+str(attempt) if attempt else "")
+            record["before"]=observe(phase)
+            if record["before"]["local_http"] and record["before"]["location_seen"] and not record["before"]["mock"]: break
+        record["baseline_ready"]=record["before"]["local_http"] and record["before"]["location_seen"] and not record["before"]["mock"]
         launch()
         record["ui_ready"]=dismiss_setup(variant)
-        if not record["ui_ready"]: continue
+        if not record["ui_ready"]:
+            root=snap(variant+"-setup-final")
+            record["visible_resource_ids"]=sorted(set(n.get("resource-id","").split("/")[-1] for n in root.iter("node") if n.get("resource-id")))
+            continue
         # Change the center of the app's map using its normal UI.
         root=snap(variant+"-before-pan")
         mapnode=find(root,ids=("map",))
-        if mapnode:
+        if mapnode is not None:
             a,b,c,d=map(int,re.findall(r"\d+",mapnode.get("bounds","")))
             if c-a>100 and d-b>100:
                 shell("input","swipe",str((a+c)//2),str((b+d)//2),str((a+c)//2+min(150,(c-a)//4)),str((b+d)//2- min(120,(d-b)//4)),"450")
@@ -113,6 +122,6 @@ for variant,file in [("original","original.apk"),("candidate","AsTeR_Ai_Les_OSM_
 print(json.dumps(summary,indent=2),flush=True)
 # The isolated pass criterion is deliberately independent of third-party services.
 c=summary.get("candidate",{})
-if not (c.get("active_service") and c.get("active",{}).get("mock") and c.get("before",{}).get("local_http") and c.get("active",{}).get("local_http") and c.get("after",{}).get("local_http") and c.get("stop_tapped") and c.get("service_after_stop") is False):
+if not (c.get("baseline_ready") and c.get("active_service") and c.get("active",{}).get("mock") and c.get("before",{}).get("local_http") and c.get("active",{}).get("local_http") and c.get("after",{}).get("local_http") and c.get("stop_tapped") and c.get("service_after_stop") is False):
     sys.exit("CANDIDATE_UI_OR_NETWORK_OR_LOCATION_NOT_VERIFIED")
 print("CANDIDATE_ISOLATED_MOCK_LOCATION_AND_NETWORK_PASS")
