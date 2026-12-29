@@ -151,6 +151,10 @@ for variant,file in [("original","original.apk"),("candidate","AsTeR_Ai_Les_OSM_
     except Exception as e:
         record["error"]=str(e)
     finally:
+        if variant == "candidate":
+            # Synthetic fixture only; summarize recognized markers, no raw private app logs.
+            raw=adb("logcat","-d","-s","ASTER_MAP:D","*:S",check=False)
+            record["map_diagnostic_count"]=sum("ASTER_MAP" in line for line in raw.splitlines())
         shell("am","force-stop",PKG,check=False)
         adb("uninstall",PKG,check=False)
         shell("am","force-stop",OBS,check=False)
@@ -158,6 +162,6 @@ for variant,file in [("original","original.apk"),("candidate","AsTeR_Ai_Les_OSM_
 print(json.dumps(summary,indent=2),flush=True)
 # The isolated pass criterion is deliberately independent of third-party services.
 c=summary.get("candidate",{})
-if not (c.get("baseline_ready") and c.get("coordinate_match") and c.get("active_service") and c.get("active",{}).get("mock") and c.get("before",{}).get("local_http") and c.get("active",{}).get("local_http") and c.get("after",{}).get("local_http") and c.get("stop_tapped") and c.get("service_after_stop") is False and (c.get("after",{}).get("final_gps") or {}).get("mock") is False and c.get("after",{}).get("final_fused_mock") is False):
+if not (c.get("baseline_ready") and c.get("coordinate_match") and c.get("active_service") and c.get("active",{}).get("mock") and c.get("before",{}).get("local_http") and c.get("active",{}).get("local_http") and c.get("after",{}).get("local_http") and all(c.get(phase,{}).get("https") for phase in ("before","active","after")) and c.get("stop_tapped") and c.get("service_after_stop") is False and (c.get("after",{}).get("final_gps") or {}).get("mock") is False and c.get("after",{}).get("final_fused_mock") is False):
     sys.exit("CANDIDATE_UI_OR_NETWORK_OR_LOCATION_NOT_VERIFIED")
 print("CANDIDATE_ISOLATED_MOCK_LOCATION_AND_NETWORK_PASS")
