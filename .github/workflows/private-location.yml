@@ -99,7 +99,11 @@ jobs:
           python3 -m http.server 18080 --bind 0.0.0.0 --directory fixture > evidence/http-fixture.log 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
-          python3 qa/run_app_probe.py
+          if grep -q 'retention-only' qa/actual-qa-trigger.txt; then
+            python3 qa/verify_update_retention.py
+          else
+            python3 qa/run_app_probe.py
+          fi
       - name: Remove private APK inputs from runner
         if: always()
         run: rm -f original.apk AsTeR_Ai_Les_OSM_beta.apk previous-beta.apk
