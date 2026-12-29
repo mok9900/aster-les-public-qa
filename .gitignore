@@ -1,0 +1,10 @@
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.enc
+*.pem
+.env*
+private-inputs/
+evidence/
