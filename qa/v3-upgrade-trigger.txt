@@ -1,1 +1,1 @@
-2026-12-29 Les 3 upgrade from verified v2 preserves installed identity, startup setup, and opens new dashboard.
+2026-12-29T03:03Z revision two: fresh or retained setup, direct coordinate entry, actual map tile and location checks.
