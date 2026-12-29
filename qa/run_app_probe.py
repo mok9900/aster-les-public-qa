@@ -107,7 +107,7 @@ assert shell("getprop","ro.kernel.qemu")=="1"
 shell("settings","put","global","development_settings_enabled","1")
 shell("cmd","location","set-location-enabled","true",check=False)
 adb("install","-g","probe.apk")
-for variant,file in [("original","original.apk"),("candidate","AsTeR_Ai_Les_OSM_beta.apk")]:
+for variant,file in [("candidate","AsTeR_Ai_Les_OSM_beta.apk")]:
     record={}; summary[variant]=record
     try:
         result=adb("install","-g",file,check=False);record["install"]=result;print(variant,result,flush=True)
@@ -155,6 +155,9 @@ for variant,file in [("original","original.apk"),("candidate","AsTeR_Ai_Les_OSM_
             # Synthetic fixture only; summarize recognized markers, no raw private app logs.
             raw=adb("logcat","-d","-s","ASTER_MAP:D","*:S",check=False)
             record["map_diagnostic_count"]=sum("ASTER_MAP" in line for line in raw.splitlines())
+            pattern=r"ASTER_MAP\s*:\s*(coordinate event bridge registered|coordinate event bridge unavailable: [A-Za-z]+|explicit coordinate accepted|start-stop control connected|original mock service stop requested|selected-coordinate original service start requested|start-stop failed: [A-Za-z]+|map tile decoded)"
+            matches=[m.group(1) for line in raw.splitlines() if (m:=re.search(pattern,line))]
+            record["map_diagnostics"]={msg:matches.count(msg) for msg in sorted(set(matches))}
         shell("am","force-stop",PKG,check=False)
         adb("uninstall",PKG,check=False)
         shell("am","force-stop",OBS,check=False)
