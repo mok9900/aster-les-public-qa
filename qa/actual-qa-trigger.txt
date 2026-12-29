@@ -1,1 +1,1 @@
-2026-12-29T01:52Z test exact public landmark via actual coordinate UI, compare final GPS coordinate and cleanup with original.
+2026-12-29T02:03Z isolated exact-coordinate regression of same-signer corrected candidate, original control, HTTPS/HTTP, service stop and ordinary location restoration.
