@@ -78,7 +78,14 @@ jobs:
             a logcat -d -s ASTER_QA:I '*:S' | tee "evidence/$1.log"
           }
           a emu geo fix -25.0 0.5
+          # Android's network may not yet be ready when sys.boot_completed appears.
+          # Retain warm-up evidence and establish an actual pre-mock baseline.
+          for attempt in 1 2 3 4; do
+            phase "warmup-$attempt"
+            if grep -F "warmup-$attempt HTTP status=200 expectedPayload=true" "evidence/warmup-$attempt.log"; then break; fi
+          done
           phase baseline
+          grep -F 'baseline HTTP status=200 expectedPayload=true' evidence/baseline.log
           a shell cmd location providers add-test-provider gps --requiresSatellite --supportsAltitude --supportsSpeed --supportsBearing
           a shell cmd location providers set-test-provider-enabled gps true
           a shell cmd location providers add-test-provider network --requiresNetwork
