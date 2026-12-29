@@ -1,0 +1,105 @@
+name: AsTeR Les 3 over-install and retention
+on:
+  push:
+    branches: [main]
+    paths: ['qa/v3-upgrade-trigger.txt']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  same-signer-upgrade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout only authorized private test APKs
+        uses: actions/checkout@v4
+        with:
+          repository: mok9900/aster-les-qa
+          ref: 8a3d52405d93cacc60170b64ca5aa0734c303245
+          token: ${{ secrets.ASTER_LES_PRIVATE_QA_READ }}
+          persist-credentials: false
+          path: private-inputs
+          sparse-checkout: |
+            AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk
+            AsTeR_Ai_Les_3_candidate.apk
+          sparse-checkout-cone-mode: false
+      - name: Verify private test binaries and identical original engine
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          cp private-inputs/AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk previous-v2.apk
+          cp private-inputs/AsTeR_Ai_Les_3_candidate.apk candidate-v3.apk
+          rm -rf private-inputs
+          sha256sum -c <<'SHA'
+          6483e94b69b2822b61b5997815dd23a8159a2d88bdee64a5d06d1c0f6fe861b1  previous-v2.apk
+          024dfcaa2811aeb6122c46988c245e6d80fb8cbb891f31ec2634fb819c5dc64b  candidate-v3.apk
+          SHA
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile('previous-v2.apk') as a, zipfile.ZipFile('candidate-v3.apk') as b:
+              assert a.testzip() is None and b.testzip() is None
+              names=set(a.namelist())|set(b.namelist())
+              diffs={n for n in names if not n.upper().startswith('META-INF/') and (n not in a.namelist() or n not in b.namelist() or a.read(n)!=b.read(n))}
+              assert diffs=={'AndroidManifest.xml','resources.arsc','classes2.dex'},diffs
+              assert a.read('classes.dex')==b.read('classes.dex')
+              print('Only added UI DEX, manifest and language resources changed; existing engine unchanged.')
+          PY
+          BT=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          for f in previous-v2.apk candidate-v3.apk; do
+            "$BT/apksigner" verify --verbose --print-certs "$f" | grep 'certificate SHA-256 digest' | grep -F 3bb4a9757788eb7b217c4f4f903c883e65960021a3e4461a02ad2b6ce5390a3b
+          done
+      - name: Install Android 35 Google APIs image and compile independent probe
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          SDK=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)
+          "$SDK" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'platforms;android-35' 'system-images;android-35;google_apis;x86_64'
+          BT=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          mkdir -p probe-classes probe-dex probe-manifest
+          cat > probe-manifest/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="qa.aster.probe" android:versionCode="1" android:versionName="1">
+            <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="32"/>
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+            <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+            <application android:label="ASTER QA observer" android:usesCleartextTraffic="true"><activity android:name=".LocationProbe" android:exported="true"/></application>
+          </manifest>
+          EOF
+          JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+          javac --release 8 -classpath "$JAR" -d probe-classes qa/LocationProbe.java
+          "$BT/d8" --min-api 24 --lib "$JAR" --output probe-dex $(find probe-classes -name '*.class')
+          "$BT/aapt" package -f -M probe-manifest/AndroidManifest.xml -I "$JAR" -F probe-unsigned.apk
+          zip -j probe-unsigned.apk probe-dex/classes.dex
+          "$BT/zipalign" -f 4 probe-unsigned.apk probe-aligned.apk
+          keytool -genkeypair -keystore "$RUNNER_TEMP/observer.jks" -storepass android -keypass android -alias probe -dname "CN=Disposable test observer" -keyalg RSA -validity 3650
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/observer.jks" --ks-pass pass:android --out probe.apk probe-aligned.apk
+          "$BT/apksigner" verify probe.apk
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/aster-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$(dirname "$SDK")/avdmanager" create avd -n aster-qa -p "$ANDROID_AVD_HOME/aster-qa.avd" -k 'system-images;android-35;google_apis;x86_64' --force
+          if [[ ! -s "$ANDROID_AVD_HOME/aster-qa.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$ANDROID_AVD_HOME/aster-qa.avd" > "$ANDROID_AVD_HOME/aster-qa.ini"
+          fi
+          nohup "$ANDROID_HOME/emulator/emulator" -avd aster-qa -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > evidence/emulator.log 2>&1 &
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          command -v adb
+          timeout 240 adb -s emulator-5554 wait-for-device
+          timeout 360 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+          adb -s emulator-5554 shell input keyevent 82
+          adb -s emulator-5554 shell getprop ro.build.version.sdk
+      - name: Verify over-install and setup retention without clearing existing app data
+        run: python3 qa/run_v3_upgrade.py
+      - name: Remove private APKs
+        if: always()
+        run: rm -f candidate-v3.apk previous-v2.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v3-upgrade-synthetic-summary
+          path: |
+            evidence/v3-upgrade-summary.json
+            evidence/*-observer.log
+            evidence/http-fixture.log
+          retention-days: 7
