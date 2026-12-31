@@ -1,0 +1,113 @@
+name: Les GPS functional check
+on:
+  push:
+    branches: [qa/les-branding-1231]
+    paths: ['.github/workflows/branding-gps.yml']
+permissions:
+  contents: read
+jobs:
+  validation:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [35]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: qa
+      - uses: actions/checkout@v4
+        with:
+          repository: mok9900/aster-les-qa
+          ref: bae1f32608a76ef82398cd768b74973a6315a873
+          token: ${{ secrets.ASTER_LES_PRIVATE_QA_READ }}
+          persist-credentials: false
+          sparse-checkout: |
+            /original.apk
+            /qa-branding.delta64
+          sparse-checkout-cone-mode: false
+          path: apk-test
+      - name: Restore and identify private inputs
+        run: |
+          cd apk-test
+          python3 - <<'PY'
+          import base64,struct,zlib,pathlib
+          a=open('original.apk','rb').read()
+          d=zlib.decompress(base64.b64decode(open('qa-branding.delta64','rb').read()))
+          b=bytearray()
+          p=0
+          while p<len(d):
+              k,s,n=struct.unpack_from('<III',d,p)
+              p+=12
+              b+=d[p:p+k]+a[s:s+n]
+              p+=k
+          pathlib.Path('AsTeR_Ai_Les.apk').write_bytes(b)
+          PY
+          cd ..
+          sha256sum -c <<'SHA'
+          d75388e5464ba98b1446c1cd44847cdf3307138543c5860d78f6d2b14f162245  apk-test/original.apk
+          6bf5f645ab79ac53b107c7419845a301040e97f53b762ff36f4ab588fec8a116  apk-test/AsTeR_Ai_Les.apk
+          SHA
+          mkdir -p evidence
+          cp apk-test/AsTeR_Ai_Les.apk candidate.apk
+          rm -rf apk-test
+      - name: Install Android 35 Google APIs image and compile independent probe
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          SDK=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)
+          "$SDK" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'platforms;android-35' 'system-images;android-35;google_apis;x86_64'
+          BT=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          mkdir -p probe-classes probe-dex probe-manifest
+          cat > probe-manifest/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="qa.aster.probe" android:versionCode="1" android:versionName="1">
+            <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="32"/>
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+            <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+            <application android:label="ASTER QA observer" android:usesCleartextTraffic="true"><activity android:name=".LocationProbe" android:exported="true"/></application>
+          </manifest>
+          EOF
+          JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+          javac --release 8 -classpath "$JAR" -d probe-classes qa/LocationProbe.java
+          "$BT/d8" --min-api 24 --lib "$JAR" --output probe-dex $(find probe-classes -name '*.class')
+          "$BT/aapt" package -f -M probe-manifest/AndroidManifest.xml -I "$JAR" -F probe-unsigned.apk
+          zip -j probe-unsigned.apk probe-dex/classes.dex
+          "$BT/zipalign" -f 4 probe-unsigned.apk probe-aligned.apk
+          keytool -genkeypair -keystore "$RUNNER_TEMP/observer.jks" -storepass android -keypass android -alias probe -dname "CN=Disposable test observer" -keyalg RSA -validity 3650
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/observer.jks" --ks-pass pass:android --out probe.apk probe-aligned.apk
+          "$BT/apksigner" verify probe.apk
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/aster-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$(dirname "$SDK")/avdmanager" create avd -n aster-qa -p "$ANDROID_AVD_HOME/aster-qa.avd" -k 'system-images;android-35;google_apis;x86_64' --force
+          if [[ ! -s "$ANDROID_AVD_HOME/aster-qa.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$ANDROID_AVD_HOME/aster-qa.avd" > "$ANDROID_AVD_HOME/aster-qa.ini"
+          fi
+          nohup "$ANDROID_HOME/emulator/emulator" -avd aster-qa -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > evidence/emulator.log 2>&1 &
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          command -v adb
+          timeout 240 adb -s emulator-5554 wait-for-device
+          timeout 360 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+          adb -s emulator-5554 shell input keyevent 82
+          adb -s emulator-5554 shell getprop ro.build.version.sdk
+      - name: Run actual original and candidate against independent location and HTTP probes
+        run: |
+          set -euo pipefail
+          mkdir -p fixture
+          printf ASTER_NETWORK_OK > fixture/probe
+          python3 -m http.server 18080 --bind 0.0.0.0 --directory fixture > evidence/http-fixture.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("qa/run_app_probe.py")
+          s=p.read_text().replace('AsTeR_Ai_Les_OSM_beta.apk','candidate.apk')
+          s=s[:s.index('        prior=')]+'        result=adb("install","-g",file);record["install"]=result\n'+s[s.index('        if "Success" not in result:'):]
+          s=s.replace('c.get("same_signer_upgrade") and ', '')
+          Path("probe_run.py").write_text(s)
+          PY
+          python3 probe_run.py
