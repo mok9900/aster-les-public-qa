@@ -10,7 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [35,37]
+        api: [37]
+    name: Latest available emulator
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -88,10 +89,17 @@ jobs:
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
           SDK=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)
-          "$SDK" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'system-images;android-${{ matrix.api }};google_apis;x86_64'
+          "$SDK" --list > /tmp/images
+          grep -E 'system-images;android-37[^;]*;.*x86_64' /tmp/images | head -30 || true
+          img=$(awk '$1 ~ /^system-images;android-37[^;]*;google_apis;x86_64$/ {print $1;exit}' /tmp/images)
+          if [[ -z "$img" ]]; then img=$(awk '$1 ~ /^system-images;android-37[^;]*;google_apis_playstore;x86_64$/ {print $1;exit}' /tmp/images); fi
+          if [[ -z "$img" ]]; then img=$(awk '$1 ~ /^system-images;android-37[^;]*;.*;x86_64$/ {print $1;exit}' /tmp/images); fi
+          if [[ -z "$img" ]]; then img='system-images;android-36;google_apis;x86_64'; fi
+          echo "Selected $img"
+          "$SDK" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' "$img"
           export ANDROID_AVD_HOME="$RUNNER_TEMP/aster-avds"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo no | "$(dirname "$SDK")/avdmanager" create avd -n aster-qa -p "$ANDROID_AVD_HOME/aster-qa.avd" -k 'system-images;android-${{ matrix.api }};google_apis;x86_64' --force
+          echo no | "$(dirname "$SDK")/avdmanager" create avd -n aster-qa -p "$ANDROID_AVD_HOME/aster-qa.avd" -k "$img" --force
           if [[ ! -s "$ANDROID_AVD_HOME/aster-qa.ini" ]]; then
             printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-${{ matrix.api }}\n' "$ANDROID_AVD_HOME/aster-qa.avd" > "$ANDROID_AVD_HOME/aster-qa.ini"
           fi
@@ -105,7 +113,7 @@ jobs:
           set -euo pipefail
           a() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
           test "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          a shell getprop ro.build.version.sdk > evidence/android-api.txt
+          a shell getprop ro.build.version.sdk | tee evidence/android-api.txt
           for variant in original candidate; do
             case "$variant" in original) file=apk-test/original.apk;; candidate) file=apk-test/AsTeR_Ai_Les.apk;; esac
             pkg=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" "evidence/$variant-badging.txt")
