@@ -1,0 +1,107 @@
+name: Les 4 signed release installation
+on:
+  push:
+    branches: [qa/les-license-0101]
+    paths: ['.github/workflows/signed-les4.yml']
+permissions:
+  contents: read
+jobs:
+  license:
+    name: Android 17 signed APK and login gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: mok9900/aster-les-qa
+          ref: be54d68e5a91a216e36d2fc584c2b6a85bf314ac
+          token: ${{ secrets.ASTER_LES_PRIVATE_QA_READ }}
+          persist-credentials: false
+          sparse-checkout: |
+            /AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk
+            /osm-next/
+          sparse-checkout-cone-mode: false
+          path: app
+      - name: Install APK verification tools
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Android emulator
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          cd app
+          echo "6483e94b69b2822b61b5997815dd23a8159a2d88bdee64a5d06d1c0f6fe861b1  AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk" | sha256sum -c -
+          cd ..
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          SDK=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)
+          "$SDK" --list > "$RUNNER_TEMP/images"
+          img=$(awk '$1 ~ /^system-images;android-37[^;]*;google_apis;x86_64$/ {print $1;exit}' "$RUNNER_TEMP/images")
+          if [[ -z "$img" ]]; then img=$(awk '$1 ~ /^system-images;android-37[^;]*;google_apis_playstore;x86_64$/ {print $1;exit}' "$RUNNER_TEMP/images"); fi
+          test -n "$img"
+          echo "System image $img"
+          "$SDK" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'platforms;android-35' "$img"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/aster-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$(dirname "$SDK")/avdmanager" create avd -n aster-qa -p "$ANDROID_AVD_HOME/aster-qa.avd" -k "$img" --force
+          if [[ ! -s "$ANDROID_AVD_HOME/aster-qa.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-37\n' "$ANDROID_AVD_HOME/aster-qa.avd" > "$ANDROID_AVD_HOME/aster-qa.ini"
+          fi
+          nohup "$ANDROID_HOME/emulator/emulator" -avd aster-qa -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > evidence/emulator.log 2>&1 &
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          command -v adb
+          timeout 240 adb -s emulator-5554 wait-for-device
+          timeout 360 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+          adb -s emulator-5554 shell input keyevent 82
+          adb -s emulator-5554 shell getprop ro.build.version.sdk
+      - name: Verify exact release digest, signature, icon and display label
+        working-directory: app/osm-next
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import base64,zlib,struct,zipfile
+          original=Path('../AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk')
+          a=original.read_bytes()
+          d=zlib.decompress(base64.b64decode(Path('qa-les4.delta64').read_bytes()))
+          result=bytearray()
+          p=0
+          while p<len(d):
+              k,s,n=struct.unpack_from('<III',d,p)
+              p+=12
+              result+=d[p:p+k]+a[s:s+n]
+              p+=k
+          Path('out/qa.apk').write_bytes(result)
+          with zipfile.ZipFile(original) as before,zipfile.ZipFile('out/qa.apk') as after:
+              assert after.testzip() is None
+              for p in before.namelist():
+                  if p not in ['classes2.dex','AndroidManifest.xml','resources.arsc'] and not p.startswith('META-INF/'):
+                      assert before.read(p)==after.read(p)
+          PYTHON
+          echo "622478cf79eeb75040b29402fc584e11661527d3e83a0ff12fa3df973c04c97a  out/qa.apk" | sha256sum -c -
+          BT=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$BT/apksigner" verify --verbose out/qa.apk
+          "$BT/zipalign" -c -P 16 4 out/qa.apk
+          "$BT/aapt" dump badging out/qa.apk >out/info
+          grep -Fx "application-label:'AsTeR Ai Les'" out/info
+          grep -F "versionName='5.10.1-les.4'" out/info
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Install exact APK and verify live server rejection using only a random nonexistent ID
+        working-directory: app/osm-next
+        run: |
+          set -euo pipefail
+          sed '/^t=os.environ/,$d' license/qa/ui.py > out/release.py
+          cat >> out/release.py <<'PYTHON'
+          import secrets
+          fields('Sign in',['qatest'+secrets.token_hex(7),secrets.token_hex(10)])
+          wait('Check your ID and password.',seconds=65)
+          print('PASS signed Android 17 production APK, onboarding and live denial for nonexistent account')
+          PYTHON
+          python3 -u out/release.py
+      - name: Clear disposable checkout
+        if: always()
+        run: rm -rf app
