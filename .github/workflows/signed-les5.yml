@@ -1,0 +1,129 @@
+name: Les 5 signed production update
+on:
+  push:
+    branches: [qa/les-license-0101]
+    paths: ['.github/workflows/signed-les5.yml']
+permissions:
+  contents: read
+jobs:
+  license:
+    name: Android 17 in-place upgrade and live denial
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: mok9900/aster-les-qa
+          ref: a7cc80ab31205683ea4484aef1dd84c15c55fe8b
+          token: ${{ secrets.ASTER_LES_PRIVATE_QA_READ }}
+          persist-credentials: false
+          sparse-checkout: |
+            /AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk
+            /osm-next/
+          sparse-checkout-cone-mode: false
+          path: app
+      - name: Install APK verification tools
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Android emulator
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          cd app
+          echo "6483e94b69b2822b61b5997815dd23a8159a2d88bdee64a5d06d1c0f6fe861b1  AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk" | sha256sum -c -
+          cd ..
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          SDK=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)
+          "$SDK" --list > "$RUNNER_TEMP/images"
+          img=$(awk '$1 ~ /^system-images;android-37[^;]*;google_apis;x86_64$/ {print $1;exit}' "$RUNNER_TEMP/images")
+          if [[ -z "$img" ]]; then img=$(awk '$1 ~ /^system-images;android-37[^;]*;google_apis_playstore;x86_64$/ {print $1;exit}' "$RUNNER_TEMP/images"); fi
+          test -n "$img"
+          echo "System image $img"
+          "$SDK" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'platforms;android-35' "$img"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/aster-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$(dirname "$SDK")/avdmanager" create avd -n aster-qa -p "$ANDROID_AVD_HOME/aster-qa.avd" -k "$img" --force
+          if [[ ! -s "$ANDROID_AVD_HOME/aster-qa.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-37\n' "$ANDROID_AVD_HOME/aster-qa.avd" > "$ANDROID_AVD_HOME/aster-qa.ini"
+          fi
+          nohup "$ANDROID_HOME/emulator/emulator" -avd aster-qa -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > evidence/emulator.log 2>&1 &
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          command -v adb
+          timeout 240 adb -s emulator-5554 wait-for-device
+          timeout 360 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+          adb -s emulator-5554 shell input keyevent 82
+          adb -s emulator-5554 shell getprop ro.build.version.sdk
+      - name: Verify exact signed releases, consent documents and engine
+        working-directory: app/osm-next
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import base64,zlib,struct,zipfile
+          def restore(a,p):
+              d=zlib.decompress(base64.b64decode(Path(p).read_bytes()))
+              result=bytearray()
+              i=0
+              while i<len(d):
+                  k,s,n=struct.unpack_from('<III',d,i)
+                  i+=12
+                  result+=d[i:i+k]+a[s:s+n]
+                  i+=k
+              return bytes(result)
+          old=restore(Path('../AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk').read_bytes(),'qa-les4.delta64')
+          new=restore(old,'qa-les5.delta64')
+          Path('out/old.apk').write_bytes(old)
+          Path('out/qa.apk').write_bytes(new)
+          with zipfile.ZipFile('out/old.apk') as before,zipfile.ZipFile('out/qa.apk') as after:
+              assert after.testzip() is None
+              assert sorted(before.namelist())==sorted(after.namelist())
+              for p in before.namelist():
+                  if p in ('res/yV.html','res/Dp.html'):
+                      assert before.read(p).replace(b'Fake GPS',b'AsTeR Ai Les')==after.read(p)
+                  elif p not in ['classes2.dex','AndroidManifest.xml','resources.arsc'] and not p.startswith('META-INF/'):
+                      assert before.read(p)==after.read(p)
+          print('PASS engine, native code, launcher icon and linked license documents')
+          PYTHON
+          echo "622478cf79eeb75040b29402fc584e11661527d3e83a0ff12fa3df973c04c97a  out/old.apk" | sha256sum -c -
+          echo "d5c69002e7aeaac8f3dd7d406350e6e00bcd584188229d3ae5ad0b0c180aa037  out/qa.apk" | sha256sum -c -
+          BT=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          for apk in out/old.apk out/qa.apk; do
+            "$BT/apksigner" verify --verbose --print-certs "$apk" > "$apk.report"
+            grep -F 'certificate SHA-256 digest: 61fe3cc554c438268749162c6e7b8e6a816f30c3437199ccaf89487e401d8aeb' "$apk.report"
+            "$BT/zipalign" -c -P 16 4 "$apk"
+          done
+          "$BT/aapt" dump badging out/qa.apk >out/info
+          grep -Fx "application-label:'AsTeR Ai Les'" out/info
+          grep -F "versionName='5.10.1-les.5'" out/info
+      - name: Set up Les 4 then update to Les 5 and verify the live rejection of an unknown ID
+        working-directory: app/osm-next
+        run: |
+          set -euo pipefail
+          sed -e 's@out/qa.apk@out/old.apk@' -e '/^t=os.environ/,$d' license/qa/ui.py >out/release.py
+          cat >>out/release.py <<'PYTHON'
+          import secrets
+          wait('Sign in')
+          def details(code):
+              d=sh('dumpsys','package',pkg)
+              assert 'versionCode='+str(code)+' ' in d
+              return re.search('firstInstallTime=(.+)',d)[1].strip(),sh('pm','list','packages','-U',pkg).strip()
+          before=details(103)
+          sh('am','force-stop',pkg)
+          assert 'Success' in adb('install','-r','out/qa.apk')
+          assert before==details(104)
+          sh('am','start','-n',pkg+'/aster.les.LesWelcomeActivity')
+          wait('Sign in')
+          print('PASS signed in-place update, original UID, first install timestamp and completed setup')
+          fields('Sign in',['qatest'+secrets.token_hex(7),secrets.token_hex(10)])
+          wait('Check your ID and password.',seconds=75)
+          print('PASS signed Les 5 and production API denial of an unregistered random ID')
+          PYTHON
+          python3 -u out/release.py
+      - name: Clear disposable checkout
+        if: always()
+        run: rm -rf app
