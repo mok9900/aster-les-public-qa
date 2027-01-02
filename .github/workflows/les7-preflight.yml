@@ -1,0 +1,42 @@
+name: Les 7 Android view compilation
+on:
+  push:
+    branches: [qa/les-license-0101]
+    paths: ['.github/workflows/les7-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  license:
+    name: Verify upgrade compatibility and build inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: mok9900/aster-les-qa
+          ref: b066530e52c8923cc2aae587bd5b8b1a50719f73
+          token: ${{ secrets.ASTER_LES_PRIVATE_QA_READ }}
+          persist-credentials: false
+          sparse-checkout: |
+            /AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk
+            /osm-next/
+          sparse-checkout-cone-mode: false
+          path: app
+      - name: Install isolated test tools
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Verify the new layout and alignment without signing
+        working-directory: app/osm-next
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ]]; then
+            SDK=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)
+            "$SDK" --install 'platforms;android-35'
+          fi
+          export ANDROID_BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          bash updates/compile_seven.sh
+      - name: Clean up
+        if: always()
+        run: rm -rf app
