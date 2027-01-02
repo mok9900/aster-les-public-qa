@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: mok9900/aster-les-qa
-          ref: 34c5d40871bd2cc521da2eeb315df8c6ceb0d238
+          ref: a86b0780b782573c224e314f21c4f4db067302e7
           token: ${{ secrets.ASTER_LES_PRIVATE_QA_READ }}
           persist-credentials: false
           sparse-checkout: |
