@@ -1,0 +1,92 @@
+name: Les UI checks les7-gallery17 on Android 17
+on:
+  push:
+    branches: [qa/les-license-0101]
+    paths: ['.github/workflows/les7-gallery17.yml']
+permissions:
+  contents: read
+jobs:
+  license:
+    name: Android 17 and isolated Firebase
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: mok9900/aster-les-qa
+          ref: 6eaa160f1f06dc5c64f2735832223289fcb4d8ae
+          token: ${{ secrets.ASTER_LES_PRIVATE_QA_READ }}
+          persist-credentials: false
+          sparse-checkout: |
+            /AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk
+            /osm-next/
+          sparse-checkout-cone-mode: false
+          path: app
+      - name: Install isolated test tools
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Android emulator and Firebase CLI
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          cd app
+          echo "6483e94b69b2822b61b5997815dd23a8159a2d88bdee64a5d06d1c0f6fe861b1  AsTeR_Ai_Les_OSM_coordinate_fix_v2.apk" | sha256sum -c -
+          cd ..
+          npm install --prefix "$RUNNER_TEMP/test-cli" firebase-tools@14.27.0 --no-fund --no-audit >evidence/install.log 2>&1 &
+          P=$!
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          SDK=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)
+          "$SDK" --list > "$RUNNER_TEMP/images"
+          img=$(awk '$1 ~ /^system-images;android-37[^;]*;google_apis;x86_64$/ {print $1;exit}' "$RUNNER_TEMP/images")
+          if [[ -z "$img" ]]; then img=$(awk '$1 ~ /^system-images;android-37[^;]*;google_apis_playstore;x86_64$/ {print $1;exit}' "$RUNNER_TEMP/images"); fi
+          test -n "$img"
+          echo "System image $img"
+          "$SDK" --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' 'platforms;android-35' "$img"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/aster-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$(dirname "$SDK")/avdmanager" create avd -n aster-qa -p "$ANDROID_AVD_HOME/aster-qa.avd" -k "$img" --force
+          if [[ ! -s "$ANDROID_AVD_HOME/aster-qa.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-37\n' "$ANDROID_AVD_HOME/aster-qa.avd" > "$ANDROID_AVD_HOME/aster-qa.ini"
+          fi
+          nohup "$ANDROID_HOME/emulator/emulator" -avd aster-qa -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > evidence/emulator.log 2>&1 &
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          command -v adb
+          timeout 240 adb -s emulator-5554 wait-for-device
+          timeout 360 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+          adb -s emulator-5554 shell input keyevent 82
+          adb -s emulator-5554 shell getprop ro.build.version.sdk
+          wait "$P"
+          echo "$RUNNER_TEMP/test-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Build from private checkout using ephemeral TLS and Android keys
+        working-directory: app/osm-next
+        run: |
+          LES_DEMO_PREVIEW=1 bash license/qa/build.sh
+      - name: Test owner tools, user activation, consent, expiry, renewal and remote revocation
+        working-directory: app/osm-next
+        run: |
+          set -euo pipefail
+          export QA_TEMP=$(openssl rand -hex 10)
+          export QA_NEW=$(openssl rand -hex 10)
+          adb -s emulator-5554 reverse tcp:14443 tcp:14443
+          cd license
+          firebase emulators:exec --project demo-aster-les --only auth,firestore 'cd .. && node license/qa/api.js' > "$RUNNER_TEMP/fixtures.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          cd ..
+          for i in {1..60}; do if test -f ready; then break; fi; sleep 1; done
+          test -f ready || { tail -20 "$RUNNER_TEMP/fixtures.log"; exit 1; }
+          LES_QA_LANGUAGE=ko python3 -u license/qa/gallery.py
+      - name: Save emulator previews for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-preview-ko
+          path: evidence/gallery/*.png
+          retention-days: 1
+      - name: Clear disposable checkout
+        if: always()
+        run: rm -rf app
